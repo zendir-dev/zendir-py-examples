@@ -13,8 +13,8 @@ at 42,164 km semi-major axis, starting at March equinox 2025.
 
 The scenario demonstrates:
 - Thermal control: PID-regulated 300W heater maintaining telecom electronics at 280K
-- Radiation monitoring: 5 panels tracking TID on each spacecraft face, plus a
-  transient deep space radiation burst on day 2 hitting the +Y panel
+- Radiation monitoring: 5 structural shield plates, one on each face except the Earth-facing
+  side, plus a transient deep space radiation burst on day 2 hitting the +Y plate
 - Power system: 6 m² solar array with accelerated degradation, 2000 Ah battery with leakage from day 3
 - Attitude control: 3-axis reaction wheels pointing transmitter at Sydney ground station
 - Data management: Sawtooth storage pattern with 5h accumulate / 1h downlink cycles
@@ -178,22 +178,16 @@ async def main(simulation: Simulation) -> None:
     # =========================================================================
     # RADIATION MONITORING
     # =========================================================================
-    # 5 radiation panels on +X, -X, +Y, -Y, +Z faces (no panel on -Z/Earth-facing)
-    # 3mm aluminum shielding, 16 kg each, 2 m² exposed area
+    # 5 structural face plates on +X, -X, +Y, -Y, +Z faces (no plate on -Z/Earth-facing)
+    # 3mm aluminum shielding, 16 kg each, 2 m² exposed face geometry
 
     PANEL_AREA = 2.0
+    PANEL_SIDE = float(np.sqrt(PANEL_AREA))
+    PANEL_THICKNESS = 0.003
     PANEL_MASS = 16.0
-    panel_params = {
-        "Mass": PANEL_MASS,
-        "Area": PANEL_AREA,
-        "ShieldingThickness": 0.003,
-        "ShieldingDensity": 2700.0,
-        "LinearAttenuationCoefficient": 18.0,
-        "EnergyToDoseConversionEfficiency": 1.0e-7,
-        "SingleEventEffectAverageParticleEnergy": 1.6e-13,
-    }
+    PANEL_DIMS = [PANEL_SIDE, PANEL_SIDE, PANEL_THICKNESS]
     
-    # Solar thermal properties for panel surfaces
+    # Solar thermal properties for face surfaces
     solar_thermal_params = {
         "ExposedArea": PANEL_AREA,
         "SolarAbsorbance": 0.25,
@@ -203,42 +197,35 @@ async def main(simulation: Simulation) -> None:
         "Emissivity": 0.85,
         "SpecificHeatCapacity": 900.0,
         "ThermalConductivity": 205.0,
-        "Thickness": 0.003,
+        "Thickness": PANEL_THICKNESS,
         "Temperature": 290.0,
     }
 
-    # Position radiation panels 5cm out on each face of a cube
+    async def create_shield_face(name: str, position: list[float], rot_method: str, rot_deg: float) -> tuple[Model, Model]:
+        plate: Object = await spacecraft.add_child("PhysicalObject", Name=name, Mass=PANEL_MASS)
+        await plate.invoke(rot_method, rot_deg)
+        await plate.set(Position_LP_P=np.array(position))
+        rad_model: Model = await plate.get_model("RadiationModel")
+        await rad_model.invoke(
+            "ConfigureShieldingGeometry",
+            PANEL_DIMS,
+            2700.0,
+            PANEL_THICKNESS,
+            1.0e-7,
+            18.0,
+            1.6e-13,
+        )
+        therm_model: Model = await plate.get_model("SolarExposureThermalModel", **solar_thermal_params)
+        return rad_model, therm_model
+
+    # Position structural shield plates 15cm out on each face
     PANEL_OFFSET = 0.15
 
-    # +X face panel (roll +90°, positioned at +5cm X)
-    radiation_panel_px: Object = await spacecraft.add_child("RadiationPanel", **panel_params)
-    await radiation_panel_px.invoke("RollDegrees", 90.0)
-    await radiation_panel_px.set(Position_LP_P=np.array([PANEL_OFFSET, 0.0, 0.0]))
-    solar_thermal_px: Model = await radiation_panel_px.get_model("SolarExposureThermalModel", **solar_thermal_params)
-
-    # -X face panel (roll -90°, positioned at -5cm X)
-    radiation_panel_mx: Object = await spacecraft.add_child("RadiationPanel", **panel_params)
-    await radiation_panel_mx.invoke("RollDegrees", -90.0)
-    await radiation_panel_mx.set(Position_LP_P=np.array([-PANEL_OFFSET, 0.0, 0.0]))
-    solar_thermal_mx: Model = await radiation_panel_mx.get_model("SolarExposureThermalModel", **solar_thermal_params)
-
-    # +Y face panel (pitch -90°, positioned at +5cm Y)
-    radiation_panel_py: Object = await spacecraft.add_child("RadiationPanel", **panel_params)
-    await radiation_panel_py.invoke("PitchDegrees", -90.0)
-    await radiation_panel_py.set(Position_LP_P=np.array([0.0, PANEL_OFFSET, 0.0]))
-    solar_thermal_py: Model = await radiation_panel_py.get_model("SolarExposureThermalModel", **solar_thermal_params)
-
-    # -Y face panel (pitch +90°, positioned at -5cm Y)
-    radiation_panel_my: Object = await spacecraft.add_child("RadiationPanel", **panel_params)
-    await radiation_panel_my.invoke("PitchDegrees", 90.0)
-    await radiation_panel_my.set(Position_LP_P=np.array([0.0, -PANEL_OFFSET, 0.0]))
-    solar_thermal_my: Model = await radiation_panel_my.get_model("SolarExposureThermalModel", **solar_thermal_params)
-
-    # +Z face panel (pitch 180°, zenith-facing, positioned at +5cm Z)
-    radiation_panel_pz: Object = await spacecraft.add_child("RadiationPanel", **panel_params)
-    await radiation_panel_pz.invoke("PitchDegrees", 180.0)
-    await radiation_panel_pz.set(Position_LP_P=np.array([0.0, 0.0, PANEL_OFFSET]))
-    solar_thermal_pz: Model = await radiation_panel_pz.get_model("SolarExposureThermalModel", **solar_thermal_params)
+    rad_px, solar_thermal_px = await create_shield_face("Shield +X", [PANEL_OFFSET, 0.0, 0.0], "RollDegrees", 90.0)
+    rad_mx, solar_thermal_mx = await create_shield_face("Shield -X", [-PANEL_OFFSET, 0.0, 0.0], "RollDegrees", -90.0)
+    rad_py, solar_thermal_py = await create_shield_face("Shield +Y", [0.0, PANEL_OFFSET, 0.0], "PitchDegrees", -90.0)
+    rad_my, solar_thermal_my = await create_shield_face("Shield -Y", [0.0, -PANEL_OFFSET, 0.0], "PitchDegrees", 90.0)
+    rad_pz, solar_thermal_pz = await create_shield_face("Shield +Z", [0.0, 0.0, PANEL_OFFSET], "PitchDegrees", 180.0)
 
     PANEL_NORMAL_LABELS = [
         "Normal +X",
@@ -248,11 +235,7 @@ async def main(simulation: Simulation) -> None:
         "Normal +Z",
     ]
 
-    radiation_panels = [
-        radiation_panel_px, radiation_panel_mx,
-        radiation_panel_py, radiation_panel_my,
-        radiation_panel_pz
-    ]
+    radiation_models = [rad_px, rad_mx, rad_py, rad_my, rad_pz]
     panel_thermal_models = [
         solar_thermal_px, solar_thermal_mx,
         solar_thermal_py, solar_thermal_my,
@@ -267,7 +250,7 @@ async def main(simulation: Simulation) -> None:
     # DEEP SPACE RADIATION BURST
     # =========================================================================
     # Transient high-energy cosmic ray source from +Y direction (1 million km)
-    # Activates on day 2 for 2 hours, primarily affecting +Y panel
+    # Activates on day 2 for 2 hours, primarily affecting the +Y shield plate
 
     deep_space_source_parent: Object = await simulation.add_object("UniverseObject")
     spacecraft_position = await spacecraft.get("Position")
@@ -497,8 +480,8 @@ async def main(simulation: Simulation) -> None:
     await simulation.track_object(await heater_fsw.get_message("Out_PowerMsg"))
     await simulation.track_object(await telecom_heater.get_message("Out_PowerMsg"))
 
-    for panel in radiation_panels:
-        await simulation.track_object(await panel.get_message("Out_RadiationMsg"))
+    for rad_model in radiation_models:
+        await simulation.track_object(await rad_model.get_message("Out_RadiationMsg"))
 
     await simulation.track_object(await solar_panel.get_message("Out_PowerMsg"))
     await simulation.track_object(await solar_model.get_message("Out_EclipseMsg"))
@@ -537,7 +520,7 @@ async def main(simulation: Simulation) -> None:
             radiation_burst_started = True
             print(
                 f"[t={elapsed_time:>7.0f}s] EVENT: DEEP_SPACE_RADIATION_BURST started "
-                f"(+Y panel exposure from cosmic source)"
+                f"(+Y shield plate exposure from cosmic source)"
             )
 
         # Radiation burst event: disable after 2 hours
@@ -616,9 +599,9 @@ async def main(simulation: Simulation) -> None:
     )
     
     radiation_data_list = []
-    for panel in radiation_panels:
+    for rad_model in radiation_models:
         panel_data = await simulation.query_dataframe(
-            await panel.get_message("Out_RadiationMsg")
+            await rad_model.get_message("Out_RadiationMsg")
         )
         radiation_data_list.append(panel_data)
     
