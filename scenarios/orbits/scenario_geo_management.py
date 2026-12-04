@@ -13,8 +13,8 @@ at 42,164 km semi-major axis, starting at March equinox 2025.
 
 The scenario demonstrates:
 - Thermal control: PID-regulated 300W heater maintaining telecom electronics at 280K
-- Radiation monitoring: 5 panels tracking TID on each spacecraft face, plus a
-  transient deep space radiation burst on day 2 hitting the +Y panel
+- Radiation monitoring: 5 structural shield plates, one on each face except the Earth-facing
+  side, plus a transient deep space radiation burst on day 2 hitting the +Y plate
 - Power system: 6 m² solar array with accelerated degradation, 2000 Ah battery with leakage from day 3
 - Attitude control: 3-axis reaction wheels pointing transmitter at Sydney ground station
 - Data management: Sawtooth storage pattern with 5h accumulate / 1h downlink cycles
@@ -250,7 +250,7 @@ async def main(simulation: Simulation) -> None:
     # DEEP SPACE RADIATION BURST
     # =========================================================================
     # Transient high-energy cosmic ray source from +Y direction (1 million km)
-    # Activates on day 2 for 2 hours, primarily affecting +Y panel
+    # Activates on day 2 for 2 hours, primarily affecting the +Y shield plate
 
     deep_space_source_parent: Object = await simulation.add_object("UniverseObject")
     spacecraft_position = await spacecraft.get("Position")
@@ -520,7 +520,7 @@ async def main(simulation: Simulation) -> None:
             radiation_burst_started = True
             print(
                 f"[t={elapsed_time:>7.0f}s] EVENT: DEEP_SPACE_RADIATION_BURST started "
-                f"(+Y panel exposure from cosmic source)"
+                f"(+Y shield plate exposure from cosmic source)"
             )
 
         # Radiation burst event: disable after 2 hours
