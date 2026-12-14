@@ -113,7 +113,8 @@ RADAR_BORESIGHT_B = [0.0, 0.0, 1.0]
 
 # Simulation timing. A stationary ellipse closes once per orbit, so anything shorter
 # than one orbital period shows an arc and cannot demonstrate that the motion repeats.
-# The relative motion is slow enough that a one second step resolves it comfortably.
+# The relative motion is slow enough that a one second physics step resolves it
+# comfortably.
 ORBITAL_PERIOD_S = 2.0 * math.pi * math.sqrt(ORBITAL_RADIUS_M ** 3 / EARTH_MU)
 SIM_TIMESTEP_S = 1.0                # Simulation timestep [s]
 INSPECTION_DURATION_S = ORBITAL_PERIOD_S  # One full relative orbit [s]
@@ -369,59 +370,23 @@ async def main(simulation: Simulation, result=None) -> None:
           f"beamwidth {await radar.get('Beamwidth'):.1f} deg), Power: {RADAR_POWER_W} W")
     print(f"Inspection duration: {INSPECTION_DURATION_S} s")
     print(f"{'='*60}\n")
-    
-    # Track metrics during inspection
-    max_radial_seen = 0.0
-    max_cross_track_seen = 0.0
-    min_range_seen = float('inf')
-    radar_detections = 0
-    boundary_violations = 0
-    
-    start_rel_pos = None
-    final_rel_pos = None
-    next_progress_time = PROGRESS_INTERVAL_S
-    # Stays None until the formation controller publishes, and the progress line has to
-    # cope with that rather than ending the run on a reading it does not have yet
-    range_to_target = None
 
+    # Advance the full relative orbit on the server. Pass/fail is judged from the
+    # tracked samples afterwards, not from a get-after-every-tick loop.
     elapsed = 0.0
     while elapsed < INSPECTION_DURATION_S:
-        await simulation.tick(SIM_TIMESTEP_S)
-        elapsed += SIM_TIMESTEP_S
-        
-        # Check relative position
+        chunk = min(PROGRESS_INTERVAL_S, INSPECTION_DURATION_S - elapsed)
+        await simulation.tick_duration(time=chunk, step=SIM_TIMESTEP_S)
+        elapsed += chunk
+        # Progress telemetry is display-only. The formation message is absent until
+        # the controller has published, so the line has to tolerate a missing range.
         rel_pos = await ff_msg.get("RelativePosition_LVLH")
-        if rel_pos is not None:
-            if start_rel_pos is None:
-                start_rel_pos = list(rel_pos)
-            final_rel_pos = list(rel_pos)
-            radial = abs(rel_pos[0])
-            cross_track = abs(rel_pos[2])
-            range_to_target = math.sqrt(sum(x**2 for x in rel_pos))
-            
-            max_radial_seen = max(max_radial_seen, radial)
-            max_cross_track_seen = max(max_cross_track_seen, cross_track)
-            min_range_seen = min(min_range_seen, range_to_target)
-            
-            # Check for boundary violations
-            if radial > MAX_RADIAL_DISTANCE_M or cross_track > MAX_CROSS_TRACK_DISTANCE_M:
-                boundary_violations += 1
-            
-            # Check keep-out zone
-            if range_to_target < MIN_APPROACH_DISTANCE_M:
-                print(f"[{elapsed:.1f}s] WARNING: Inside keep-out zone! Range: {range_to_target:.1f} m")
-        
-        # Check RADAR detection
         is_detected = await radar.get("IsDetected")
-        if is_detected:
-            radar_detections += 1
-        
-        # Progress update on a wall of its own, rather than testing the truncated time
-        # against a modulus, which repeats for every tick inside the same second
-        if elapsed >= next_progress_time:
-            next_progress_time += PROGRESS_INTERVAL_S
-            range_text = "unknown" if range_to_target is None else f"{range_to_target:.1f} m"
-            print(f"[{elapsed:.0f}s] Range to target: {range_text}, RADAR tracking: {is_detected}")
+        if rel_pos is None:
+            range_text = "unknown"
+        else:
+            range_text = f"{math.sqrt(sum(x**2 for x in rel_pos)):.1f} m"
+        print(f"[{elapsed:.0f}s] Range to target: {range_text}, RADAR tracking: {is_detected}")
     
     ##############################
     # DATA ANALYSIS AND PLOTTING #
@@ -431,7 +396,50 @@ async def main(simulation: Simulation, result=None) -> None:
     ff_data = await simulation.query_dataframe(ff_msg)
     radar_data = await simulation.query_dataframe(radar_msg)
     force_data = await simulation.query_dataframe(cmd_force_msg)
-    
+
+    start_rel_pos = None
+    final_rel_pos = None
+    max_radial_seen = 0.0
+    max_cross_track_seen = 0.0
+    min_range_seen = float("inf")
+    boundary_violations = 0
+    radar_detections = 0
+    detection_rate = 0.0
+
+    if "RelativePosition_LVLH_0" in ff_data.columns and len(ff_data) > 0:
+        radial = ff_data["RelativePosition_LVLH_0"].abs()
+        cross_track = ff_data["RelativePosition_LVLH_2"].abs()
+        range_vals = np.sqrt(
+            ff_data["RelativePosition_LVLH_0"] ** 2
+            + ff_data["RelativePosition_LVLH_1"] ** 2
+            + ff_data["RelativePosition_LVLH_2"] ** 2
+        )
+        start_rel_pos = [
+            float(ff_data["RelativePosition_LVLH_0"].iloc[0]),
+            float(ff_data["RelativePosition_LVLH_1"].iloc[0]),
+            float(ff_data["RelativePosition_LVLH_2"].iloc[0]),
+        ]
+        final_rel_pos = [
+            float(ff_data["RelativePosition_LVLH_0"].iloc[-1]),
+            float(ff_data["RelativePosition_LVLH_1"].iloc[-1]),
+            float(ff_data["RelativePosition_LVLH_2"].iloc[-1]),
+        ]
+        max_radial_seen = float(radial.max())
+        max_cross_track_seen = float(cross_track.max())
+        min_range_seen = float(range_vals.min())
+        boundary_violations = int(
+            ((radial > MAX_RADIAL_DISTANCE_M) | (cross_track > MAX_CROSS_TRACK_DISTANCE_M)).sum()
+        )
+        keep_out = range_vals < MIN_APPROACH_DISTANCE_M
+        if bool(keep_out.any()):
+            for time_s, range_m in zip(ff_data.loc[keep_out, "Time"], range_vals[keep_out]):
+                print(f"[{time_s:.1f}s] WARNING: Inside keep-out zone! Range: {range_m:.1f} m")
+
+    if "IsDetected" in radar_data.columns and len(radar_data) > 0:
+        detected = radar_data["IsDetected"].astype(bool)
+        radar_detections = int(detected.sum())
+        detection_rate = 100.0 * radar_detections / len(detected)
+
     # Set up plots
     fig = plt.figure(figsize=(16, 10))
     fig.suptitle("RPO Inspection Ellipse Scenario", fontsize=14)
@@ -551,7 +559,6 @@ async def main(simulation: Simulation, result=None) -> None:
     print(f"Maximum cross-track excursion: {max_cross_track_seen:.1f} m (limit: {MAX_CROSS_TRACK_DISTANCE_M} m)")
     print(f"Minimum range to target: {min_range_seen:.1f} m (keep-out: {MIN_APPROACH_DISTANCE_M} m)")
     print(f"Boundary violations: {boundary_violations}")
-    detection_rate = 100.0 * radar_detections / (INSPECTION_DURATION_S / SIM_TIMESTEP_S)
     print(f"RADAR detection rate: {detection_rate:.1f}%")
 
     closure_tolerance = ELLIPSE_CLOSURE_TOLERANCE_FRACTION * 2.0 * ELLIPSE_RADIAL_AMPLITUDE_M
