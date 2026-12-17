@@ -163,6 +163,7 @@ async def main(simulation: Simulation) -> None:
         DetectionThreshold=13.0,  # 13 dB detection threshold
         DistanceNoise=0.02,  # 2% distance noise
         CaptureOnTick=True,  # Capture data on tick
+        SampleRate=0,  # Capture every simulation step
     )
 
     # Register the spacecraft as a RADAR target with a size

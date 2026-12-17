@@ -253,6 +253,7 @@ async def main(simulation: Simulation, result=None) -> None:
         Bandwidth=RADAR_BANDWIDTH_HZ,
         DetectionThreshold=RADAR_DETECTION_THRESHOLD_DB,
         CaptureOnTick=True,
+        SampleRate=0,
     )
     # Applied after the wavelength, as the aperture it solves for depends on it
     await radar.set(FieldOfView=RADAR_FIELD_OF_VIEW_DEG)
